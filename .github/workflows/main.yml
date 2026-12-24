@@ -73,7 +73,7 @@ jobs:
 
       - name: Show kernel release
         run: |
-          make $MAKE_ARGS s681ln_defconfig
+          make $MAKE_ARGS mikasa_defconfig
           echo "kernelrelease: $(make $MAKE_ARGS -s kernelrelease)"
 
       - name: Build Image
