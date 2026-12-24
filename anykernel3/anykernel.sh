@@ -30,9 +30,20 @@ PATCH_VBMETA_FLAG=auto;
 . tools/ak3-core.sh;
 
 # boot install: unpack the existing boot image, replace the kernel with the
-# Image shipped in this zip, repack, and flash boot. Nothing else is
-# flashed: no modules are installed and the dtbo partition is untouched
-# (this zip intentionally ships no dtbo.img / .ko files).
+# Image shipped in this zip, repack, and flash boot.
 dump_boot;
-write_boot;
+repack_ramdisk;
+flash_boot;
+
+# vendor_boot install: replace the dtb with the S681LN dt_table shipped in
+# this zip while preserving the stock vendor ramdisk and header.
+BLOCK=vendor_boot;
+rm -f Image;
+reset_ak;
+dump_boot;
+repack_ramdisk;
+flash_boot;
+
+# dtbo install: flash the S681LN overlay dt_table shipped in this zip.
+flash_generic dtbo;
 ## end boot install

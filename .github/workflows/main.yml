@@ -44,6 +44,12 @@ jobs:
         run: |
           git -C BakaSU fetch --unshallow --tags
 
+      # 5.4 keeps the superblock LSM blob in sb->s_security, so query it
+      # through the kernel's selinux_superblock() helper.
+      - name: Apply BakaSU 5.4 compatibility patch
+        run: |
+          git -C BakaSU apply "$GITHUB_WORKSPACE/.github/patches/bakasu-5.4-kernel.patch"
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -88,8 +94,8 @@ jobs:
         run: |
           make $MAKE_ARGS -j$(nproc) modules
 
-      # Turns the kernel Image into a single AnyKernel3 zip that flashes
-      # ONLY the Image into boot (no modules, no dtbo).
+      # Turns the kernel Image and S681LN device trees into one AnyKernel3
+      # zip that flashes boot (Image), vendor_boot (dtb) and dtbo (no modules).
       - name: Package flashable zip
         run: |
           KVER=$(make $MAKE_ARGS -s kernelrelease)

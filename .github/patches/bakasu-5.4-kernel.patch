@@ -1,0 +1,13 @@
+diff --git a/kernel/selinux/inode.c b/kernel/selinux/inode.c
+index bc5f7560..96e31cb4 100644
+--- a/kernel/selinux/inode.c
++++ b/kernel/selinux/inode.c
+@@ -85,7 +85,7 @@ struct inode_security_struct *ksu_selinux_inode(const struct inode *inode)
+ struct superblock_security_struct *ksu_selinux_superblock(const struct super_block *sb)
+ {
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)
+-    return sb->s_security;
++    return selinux_superblock(sb);
+ #elif defined(MODULE) && defined(CONFIG_DEBUG_INFO_BTF)
+     return (void *)((char *)sb->s_security + superblock_blob_offset);
+ #else
