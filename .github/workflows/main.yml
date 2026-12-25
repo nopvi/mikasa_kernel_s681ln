@@ -63,7 +63,7 @@ jobs:
           # glibc multilib header ('bits/libc-header-start.h',
           # 'bits/wordsize.h').  See the comment in usr/include/Makefile.
           sudo apt-get install -y flex bison bc cpio libssl-dev xz-utils dwarves \
-            libc6-dev-arm64-cross zip ccache
+            libc6-dev-arm64-cross zip ccache kmod lz4 qemu-user
 
       - name: Fetch the reference toolchain (clang-r416183b)
         run: |
@@ -118,13 +118,21 @@ jobs:
         if: always()
         run: ccache -s
 
-      # Turns the kernel Image into a single AnyKernel3 zip that flashes
-      # ONLY the Image into boot (no modules, no dtbo).
+      # Use Kbuild's copy/strip/sign stage. The vendor ramdisk already has
+      # Android-specific modules.dep and modules.load files for this board.
+      - name: Stage signed modules for vendor_boot
+        run: |
+          make $MAKE_ARGS -j$(nproc) INSTALL_MOD_STRIP=1 \
+            MODLIB="$RUNNER_TEMP/mikasa-modules" _modinst_
+
       - name: Package flashable zip
         run: |
           KVER=$(make $MAKE_ARGS -s kernelrelease)
           echo "kernelrelease: $KVER"
-          bash .github/scripts/make-flashable.sh "$KVER" out
+          bash .github/scripts/make-flashable.sh "$KVER" out "$RUNNER_TEMP/mikasa-modules"
+
+      - name: Check AnyKernel3 with temporary boot and vendor_boot images
+        run: python3 .github/scripts/test-flashable.py MIKASA-Ums9230-S681LN-Kernel-*-flashable.zip
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4

@@ -1,42 +1,42 @@
 #!/bin/bash
-# Package the built kernel as an AnyKernel3 flashable zip.
-#
-# Usage: make-flashable.sh <kernelrelease> [outdir]
-#   <kernelrelease>  output of `make kernelrelease` (used for the zip
-#                    file name, with '/' replaced by '-')
-#   [outdir]         kernel O= directory (default: out)
-#
-# Produces: MIKASA-Ums9230-S681LN-Kernel-<kernelrelease>-flashable.zip in the
-# current directory, containing only:
-#   Image            kernel image (AnyKernel replaces the one in boot.img)
-#   banner           ASCII art (anykernel3/banner.txt) + build info, shown
-#                    by AnyKernel3 at the start of flashing in TWRP
-#   anykernel.sh, META-INF/, tools/   (AnyKernel3 template)
-#
-# The zip intentionally flashes ONLY the kernel Image into the boot
-# partition: no .ko modules are shipped or installed into vendor_dlkm,
-# and the dtbo partition is not touched. Load modules manually with
-# adb/insmod if needed (they are still built and uploaded as the
-# kernel-modules artifact).
-set -eu
+# Package the Image and Kbuild's stripped, signed modules for AnyKernel3.
+set -euo pipefail
 
-KVER_RAW="${1:?usage: make-flashable.sh <kernelrelease> [outdir]}"
-OUTDIR="${2:-out}"
+KVER_RAW="${1:?usage: make-flashable.sh <kernelrelease> <outdir> <modlib>}"
+OUTDIR="${2:?missing kernel output directory}"
+MODLIB="${3:?missing Kbuild module staging directory}"
 KVER_ZIP="$(printf '%s' "$KVER_RAW" | tr '/' '-')"
 ZIP_NAME="MIKASA-Ums9230-S681LN-Kernel-${KVER_ZIP}-flashable.zip"
 STAGING="flashable-staging"
 
 IMAGE="$OUTDIR/arch/arm64/boot/Image"
-[ -f "$IMAGE" ] || { echo "error: $IMAGE not found" >&2; exit 1; }
-command -v zip >/dev/null || { echo "error: zip not found" >&2; exit 1; }
+die() { echo "error: $*" >&2; exit 1; }
+[[ -s "$IMAGE" ]] || die "missing $IMAGE"
+[[ -s "$MODLIB/modules.order" ]] || die "empty module list"
 
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
 cp -a anykernel3/. "$STAGING/"
-# The template ships an empty modules/ placeholder dir; the zip is
-# Image-only now, so drop it (and the placeholder dirs) from staging.
+# AK3's generic modules/ installer writes to mounted filesystems. Keep the
+# payload separate so it can only be used by the vendor_boot installer.
 rm -rf "$STAGING/modules"
 cp "$IMAGE" "$STAGING/Image"
+payload="$STAGING/vendor_modules"
+mkdir "$payload"
+while IFS= read -r path; do
+  ko="$MODLIB/$path"
+  name="${path##*/}"
+  [[ -s "$ko" && "$name" =~ ^[[:alnum:]_+-]+\.ko$ ]] || die "invalid module: $path"
+  [[ ! -e "$payload/$name" ]] || die "duplicate module name: $name"
+  [[ $(modinfo -F vermagic "$ko") == "$KVER_RAW "* ]] || die "release mismatch: $name"
+  [[ -n $(modinfo -F sig_id "$ko") ]] || die "unsigned module: $name"
+  deps=$(modinfo -F depends "$ko")
+  printf '%s %s\n' "$name" "${deps//,/ }" >> "$payload/modules.list"
+  cp "$ko" "$payload/$name"
+done < "$MODLIB/modules.order"
+[[ -s "$payload/modules.list" ]] || die "no modules staged"
+count=$(wc -l < "$payload/modules.list")
+(cd "$payload" && sha256sum modules.list *.ko > SHA256SUMS)
 
 # Banner shown by AnyKernel3 at the start of flashing in TWRP: the ASCII
 # art from anykernel3/banner.txt plus the build info below it.
@@ -45,12 +45,13 @@ cp "$IMAGE" "$STAGING/Image"
   echo
   cat <<EOF
 MIKASA kernel $KVER_RAW (Itel S23+ / S681LN, UMS9230)
-Flashes: boot (kernel Image) only - modules and dtbo are not touched.
-Back up your stock boot first. Recovery (TWRP) recommended.
+Flashes boot (Image) and updates matching modules in vendor_boot.
+$count signed modules supplied. Keeps vendor_dlkm, DTB and DTBO intact.
+Back up both boot and vendor_boot before flashing.
 EOF
 } > "$STAGING/banner"
 
 rm -f "$ZIP_NAME"
 (cd "$STAGING" && zip -q -r "../$ZIP_NAME" .)
-echo "created $ZIP_NAME (kernel Image only)"
+echo "created $ZIP_NAME (Image + $count vendor_boot module candidates)"
 ls -lh "$ZIP_NAME"
