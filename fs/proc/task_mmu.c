@@ -1113,13 +1113,6 @@ static int show_smap(struct seq_file *m, void *v)
 	show_map_pad_vma(vma, m, show_smap_vma, true);
 
 	m_cache_vma(m, v);
-
-	if (vma_pages(vma))
-		show_smap_vma(m, vma);
-
-	show_map_pad_vma(vma, m, show_smap_vma, true);
-
-	m_cache_vma(m, v);
 	return 0;
 }
 
