@@ -701,6 +701,16 @@ config TCP_CONG_BBRPLUS
         Originally introduced by dog250 & cx9208.
         Same as BBR, requires the fq ("Fair Queue") pacing packet scheduler.
 
+config TCP_CONG_ROCCET
+	tristate "ROCCET TCP"
+	default n
+	help
+	  TCP ROCCET is a sender-side only modification of the TCP CUBIC
+	  protocol stack that optimizes the performance of TCP congestion
+	  control. Especially for networks with large buffers (wireless,
+	  cellular networks), TCP ROCCET has improved performance by
+	  maintaining similar throughput as CUBIC while reducing the latency.
+
 choice
 	prompt "Default TCP congestion control"
 	default DEFAULT_CUBIC
