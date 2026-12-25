@@ -3960,13 +3960,22 @@ static int cm_get_board_temperature(struct charger_manager *cm, int *temp)
 		if (!ret) {
 			/* Calibrate temperature unit */
 			*temp /= 100;
-			return ret;
+			return 0;
 		}
 	}
 #endif
-	dev_err(cm->dev, "Can not to get board tempperature, return init_temp=%d\n", *temp);
 
-	return ret;
+	/*
+	 * The board thermal sensor may be unavailable (for example when its
+	 * driver is not loaded in recovery). Keep charging with the safe
+	 * fallback temperature instead of failing every poll and sysfs read.
+	 */
+	*temp = CM_INIT_BOARD_TEMP;
+	dev_warn_once(cm->dev,
+		"board temperature unavailable (%d), using %d\n",
+		ret, *temp);
+
+	return 0;
 }
 
 static int cm_check_thermal_status(struct charger_manager *cm)
@@ -6790,7 +6799,7 @@ static void cm_batt_works(struct work_struct *work)
 	else
 		ret = get_charger_input_current(cm, &input_cur);
 	if (ret)
-		dev_warn(cm->dev, "cant not get input_cur.\n");
+		dev_warn_once(cm->dev, "cant not get input_cur.\n");
 
 	ret = get_charger_voltage(cm, &chg_vol);
 	if (ret)
@@ -6806,7 +6815,7 @@ static void cm_batt_works(struct work_struct *work)
 
 	ret = cm_get_board_temperature(cm, &board_temp);
 	if (ret)
-		dev_warn(cm->dev, "failed to get board temperature\n");
+		dev_dbg(cm->dev, "failed to get board temperature: %d\n", ret);
 
 	if (cur_temp <= CM_LOW_TEMP_REGION &&
 	    batt_uV <= CM_LOW_TEMP_SHUTDOWN_VALTAGE) {
