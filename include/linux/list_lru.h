@@ -103,6 +103,14 @@ bool list_lru_add(struct list_lru *lru, struct list_head *item);
  */
 bool list_lru_del(struct list_lru *lru, struct list_head *item);
 
+/*
+ * Use the node of the object being reclaimed when the list entry is
+ * stored separately. Only non-memcg LRUs can use vmalloc-backed entries,
+ * since memcg-aware LRUs still derive the cgroup from the entry itself.
+ */
+bool list_lru_add_node(struct list_lru *lru, struct list_head *item, int nid);
+bool list_lru_del_node(struct list_lru *lru, struct list_head *item, int nid);
+
 /**
  * list_lru_count_one: return the number of objects currently held by @lru
  * @lru: the lru pointer.
