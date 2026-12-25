@@ -476,7 +476,8 @@ static int show_map(struct seq_file *m, void *v)
 {
 	struct vm_area_struct *vma = v;
 
-	if (vma_pages(vma))
+	/* A split can leave a VMA consisting entirely of padding. */
+	if (vma_data_pages(vma))
 		show_map_vma(m, vma);
 
 	show_map_pad_vma(vma, m, show_map_vma, false);
@@ -946,10 +947,11 @@ static void smap_gather_stats(struct vm_area_struct *vma,
 		struct mem_size_stats *mss, unsigned long start)
 {
 	const struct mm_walk_ops *ops = &smaps_walk_ops;
+	unsigned long addr = start ?: vma->vm_start;
 	unsigned long end = VMA_PAD_START(vma);
 
-	/* Invalid start */
-	if (start >= vma->vm_end)
+	/* smaps_rollup may resume in the padding after dropping mmap_sem. */
+	if (addr >= end)
 		return;
 
 #ifdef CONFIG_SHMEM
@@ -979,10 +981,7 @@ static void smap_gather_stats(struct vm_area_struct *vma,
 	}
 #endif
 	/* mmap_sem is held in m_start */
-	if (!start)
-		walk_page_range(vma->vm_mm, vma->vm_start, end, ops, mss);
-	else
-		walk_page_range(vma->vm_mm, start, end, ops, mss);
+	walk_page_range(vma->vm_mm, addr, end, ops, mss);
 }
 
 #define SEQ_PUT_DEC(str, val) \
@@ -1107,7 +1106,7 @@ static int show_smap(struct seq_file *m, void *v)
 {
 	struct vm_area_struct *vma = v;
 
-	if (vma_pages(vma))
+	if (vma_data_pages(vma))
 		show_smap_vma(m, vma);
 
 	show_map_pad_vma(vma, m, show_smap_vma, true);

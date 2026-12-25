@@ -356,6 +356,10 @@ void show_map_pad_vma(struct vm_area_struct *vma, struct seq_file *m,
 
 	init_pad_vma(vma, &pad);
 
+	/* Invalid padding counts fall back to an unpadded mapping. */
+	if (pad.vm_start == pad.vm_end)
+		return;
+
 	/* The pad VMA should be anonymous. */
 	BUG_ON(pad.vm_file);
 
