@@ -266,8 +266,7 @@ int sprd_ufs_ioctl_get_dev_info(struct scsi_device *dev, void __user *buf_user)
 out_release_mem:
 	kfree(idata);
 out:
-
-	return 0;
+	return err;
 }
 
 int sprd_ufs_ioctl_get_pwr_info(struct scsi_device *dev, void __user *buf_user)
@@ -379,8 +378,21 @@ int ufshcd_sprd_ioctl(struct scsi_device *dev, unsigned int cmd, void __user *bu
 	struct ufs_sprd_host *host = NULL;
 	int err = 0;
 
+	/* Filter out unrelated ioctls before touching the user buffer */
+	switch (cmd) {
+	case UFS_IOCTL_FFU:
+	case UFS_IOCTL_GET_DEVICE_INFO:
+	case UFS_IOCTL_ENTER_MODE:
+	case UFS_IOCTL_AFC_EXIT:
+		break;
+	default:
+		dev_dbg(hba->dev, "%s: Unsupported ioctl cmd 0x%x\n", __func__, cmd);
+		return -ENOIOCTLCMD;
+	}
+
 	if (!buffer) {
-		dev_err(hba->dev, "%s: user buffer is NULL\n", __func__);
+		dev_dbg(hba->dev, "%s: user buffer is NULL for cmd 0x%x\n",
+			__func__, cmd);
 		return -EINVAL;
 	}
 
@@ -413,10 +425,6 @@ int ufshcd_sprd_ioctl(struct scsi_device *dev, unsigned int cmd, void __user *bu
 		}
 		err = sprd_ufs_ioctl_get_pwr_info(dev, buffer);
 		host->ioctl_cmd = 0;
-		break;
-	default:
-		err = -ENOIOCTLCMD;
-		dev_dbg(hba->dev, "%s: Unsupported ioctl cmd %d\n", __func__, cmd);
 		break;
 	}
 
