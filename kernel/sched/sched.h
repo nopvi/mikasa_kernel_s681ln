@@ -503,10 +503,38 @@ struct cfs_bandwidth { };
 
 #endif	/* CONFIG_CGROUP_SCHED */
 
+/*
+ * A remote reader cannot take the source rq lock during wakeup migration.
+ * On 32-bit machines, compare against a second copy to detect torn reads.
+ */
+#ifdef CONFIG_64BIT
+#define u64_u32_load_copy(var, copy)		READ_ONCE(var)
+#define u64_u32_store_copy(var, copy, val)	WRITE_ONCE(var, val)
+#else
+#define u64_u32_load_copy(var, copy)					\
+({									\
+	u64 __val, __val_copy;						\
+	do {								\
+		__val_copy = READ_ONCE(copy);				\
+		smp_rmb(); /* Pairs with u64_u32_store_copy(). */	\
+		__val = READ_ONCE(var);					\
+	} while (__val != __val_copy);					\
+	__val;								\
+})
+#define u64_u32_store_copy(var, copy, val)				\
+do {									\
+	u64 __val = (val);						\
+	WRITE_ONCE(var, __val);						\
+	smp_wmb(); /* Pairs with u64_u32_load_copy(). */		\
+	WRITE_ONCE(copy, __val);					\
+} while (0)
+#endif
+#define u64_u32_load(var)		u64_u32_load_copy(var, var##_copy)
+#define u64_u32_store(var, val)	u64_u32_store_copy(var, var##_copy, val)
+
 /* CFS-related fields in a runqueue */
 struct cfs_rq {
 	struct load_weight	load;
-	unsigned long		runnable_weight;
 	unsigned int		nr_running;
 	unsigned int		h_nr_running;      /* SCHED_{NORMAL,BATCH,IDLE} */
 	unsigned int		idle_h_nr_running; /* SCHED_IDLE */
@@ -545,7 +573,7 @@ struct cfs_rq {
 		int		nr;
 		unsigned long	load_avg;
 		unsigned long	util_avg;
-		unsigned long	runnable_sum;
+		unsigned long	runnable_avg;
 	} removed;
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
@@ -587,6 +615,10 @@ struct cfs_rq {
 	int			runtime_enabled;
 	s64			runtime_remaining;
 
+	u64			throttled_pelt_idle;
+#ifndef CONFIG_64BIT
+	u64			throttled_pelt_idle_copy;
+#endif
 	u64			throttled_clock;
 	u64			throttled_clock_pelt;
 	u64			throttled_clock_pelt_time;
@@ -708,8 +740,28 @@ struct dl_rq {
 #ifdef CONFIG_FAIR_GROUP_SCHED
 /* An entity is a task if it doesn't "own" a runqueue */
 #define entity_is_task(se)	(!se->my_q)
+
+static inline void se_update_runnable(struct sched_entity *se)
+{
+	if (!entity_is_task(se))
+		se->runnable_weight = se->my_q->h_nr_running;
+}
+
+static inline long se_runnable(struct sched_entity *se)
+{
+	if (entity_is_task(se))
+		return !!se->on_rq;
+	return se->runnable_weight;
+}
 #else
 #define entity_is_task(se)	1
+
+static inline void se_update_runnable(struct sched_entity *se) { }
+
+static inline long se_runnable(struct sched_entity *se)
+{
+	return !!se->on_rq;
+}
 #endif
 
 #ifdef CONFIG_RT_GROUP_SCHED
@@ -725,11 +777,6 @@ struct dl_rq {
 static inline long se_weight(struct sched_entity *se)
 {
 	return scale_load_down(se->load.weight);
-}
-
-static inline long se_runnable(struct sched_entity *se)
-{
-	return scale_load_down(se->runnable_weight);
 }
 
 static inline bool sched_asym_prefer(int a, int b)
@@ -949,6 +996,12 @@ struct rq {
 	u64			clock_task ____cacheline_aligned;
 	u64			clock_pelt;
 	unsigned long		lost_idle_time;
+	u64			clock_pelt_idle;
+	u64			clock_idle;
+#ifndef CONFIG_64BIT
+	u64			clock_pelt_idle_copy;
+	u64			clock_idle_copy;
+#endif
 
 	atomic_t		nr_iowait;
 

@@ -14,7 +14,7 @@
 #include <linux/tracepoint.h>
 
 #define RBL_LOAD_ENTRY		rbl_load
-#define RBL_LOAD_MEMBER		runnable_load_avg
+#define RBL_LOAD_MEMBER		runnable_avg
 #define RBL_LOAD_STR		"rbl_load"
 
 TRACE_EVENT(sched_pelt_cfs,
