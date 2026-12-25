@@ -20,7 +20,9 @@ Use the inner `*-flashable.zip` from the `flashable-zip-MIKASA-…` Actions
 artifact in recovery. Restoring the previous kernel also requires restoring
 its matching `vendor_boot` backup.
 
-The installer repacks the device's `boot` with the new `Image`. It updates
+The installer checks for `vendor_boot` header v4 before and after repacking.
+It aborts before writing either partition if the version differs.
+It repacks the device's `boot` with the new `Image` and updates
 existing `lib/modules/*.ko` files in the vendor ramdisk using stripped,
 signed modules from that build. It keeps the original `modules.load` and
 `modules.dep`, skipping modules that introduce dependencies missing from

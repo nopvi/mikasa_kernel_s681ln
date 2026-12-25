@@ -131,8 +131,13 @@ jobs:
           echo "kernelrelease: $KVER"
           bash .github/scripts/make-flashable.sh "$KVER" out "$RUNNER_TEMP/mikasa-modules"
 
-      - name: Check AnyKernel3 with temporary boot and vendor_boot images
-        run: python3 .github/scripts/test-flashable.py MIKASA-Ums9230-S681LN-Kernel-*-flashable.zip
+      # The bundled 32-bit BusyBox can deadlock under qemu-arm with thread
+      # IDs above 65535. Start a fresh PID namespace after the kernel build.
+      - name: Check AnyKernel3 with temporary boot and vendor_boot v4 images
+        timeout-minutes: 5
+        run: |
+          unshare --map-current-user --pid --fork \
+            python3 .github/scripts/test-flashable.py MIKASA-Ums9230-S681LN-Kernel-*-flashable.zip
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4

@@ -14,6 +14,10 @@ die() { echo "error: $*" >&2; exit 1; }
 [[ -s "$IMAGE" ]] || die "missing $IMAGE"
 [[ -s "$MODLIB/modules.order" ]] || die "empty module list"
 
+# kmod 29 can return metadata for a host built-in (e.g. zsmalloc) even
+# with an explicit .ko path. Keep its module lookup inside the staging tree.
+module_field() { modinfo -b "$MODLIB" -F "$1" "$2"; }
+
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
 cp -a anykernel3/. "$STAGING/"
@@ -28,9 +32,12 @@ while IFS= read -r path; do
   name="${path##*/}"
   [[ -s "$ko" && "$name" =~ ^[[:alnum:]_+-]+\.ko$ ]] || die "invalid module: $path"
   [[ ! -e "$payload/$name" ]] || die "duplicate module name: $name"
-  [[ $(modinfo -F vermagic "$ko") == "$KVER_RAW "* ]] || die "release mismatch: $name"
-  [[ -n $(modinfo -F sig_id "$ko") ]] || die "unsigned module: $name"
-  deps=$(modinfo -F depends "$ko")
+  vermagic=$(module_field vermagic "$ko")
+  [[ -n "$vermagic" ]] || die "missing vermagic: $name"
+  [[ $vermagic == "$KVER_RAW "* ]] ||
+    die "release mismatch: $name (expected '$KVER_RAW', got '${vermagic%% *}')"
+  [[ -n $(module_field sig_id "$ko") ]] || die "unsigned module: $name"
+  deps=$(module_field depends "$ko")
   printf '%s %s\n' "$name" "${deps//,/ }" >> "$payload/modules.list"
   cp "$ko" "$payload/$name"
 done < "$MODLIB/modules.order"

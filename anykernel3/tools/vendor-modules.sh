@@ -5,15 +5,20 @@ read_partition() {
     abort "Unexpected partition or slot: $BLOCK"
   size=$(blockdev --getsize64 "$BLOCK") || abort "Cannot get size of $BLOCK."
   split_boot
-  [ "$(wc -c < "$BOOTIMG")" -eq "$size" ] && [ "$(head -c 8 "$BOOTIMG")" = "$2" ] ||
-    abort "Invalid or incomplete $1 image."
+  check_image "$BOOTIMG" "$2" "$size"
 }
 
 check_image() {
   # The bundled magiskboot pads repacked images to the original size.
+  local expected_size="${3-$(wc -c < "$BOOTIMG")}"
   [ -s "$1" ] && [ "$(head -c 8 "$1")" = "$2" ] &&
-    [ "$(wc -c < "$1")" -eq "$(wc -c < "$BOOTIMG")" ] ||
+    [ "$(wc -c < "$1")" -eq "$expected_size" ] ||
     abort "Invalid size or header for $1. No partitions written."
+  if [ "$2" = VNDRBOOT ]; then
+    # The little-endian header_version follows the 8-byte vendor magic.
+    [ "$(od -An -tu4 -j8 -N4 "$1")" -eq 4 ] ||
+      abort "S681LN requires vendor_boot header v4. No partitions written."
+  fi
 }
 
 write_checked() {
@@ -32,7 +37,7 @@ restore_partition() {
 # alternative board drivers, change modules.load, or introduce a dependency
 # the device's modprobe does not already load for this module.
 select_modules() {
-  awk -v log="$AKHOME/kept-modules" '
+  awk -v logfile="$AKHOME/kept-modules" '
     function base(s) { sub(/^.*\//, "", s); return s }
     function canonical(s) { sub(/\.ko$/, "", s); gsub(/-/, "_", s); return s }
     FILENAME == ARGV[1] {
@@ -52,7 +57,7 @@ select_modules() {
     ($1 in present) && ($1 in known) {
       for (i = 2; i <= NF; i++) {
         if (!allowed[$1 ":" canonical($i)]) {
-          print "Keeping stock " $1 ": needs " $i >> log
+          print "Keeping stock " $1 ": needs " $i >> logfile
           next
         }
       }
@@ -64,8 +69,8 @@ select_modules() {
 
 patch_vendor_ramdisks() {
   local archive fragment ko total=0
-  # Header v3 has one ramdisk. Header v4 can split it into platform,
-  # recovery and DLKM fragments. Edit only existing files inside the CPIO.
+  # A v4 vendor ramdisk can be split into platform, recovery and DLKM
+  # fragments. Edit only existing files inside the CPIO.
   for archive in "$SPLITIMG/ramdisk.cpio" "$SPLITIMG"/vendor_ramdisk/*.cpio; do
     [ -s "$archive" ] || continue
     fragment=${archive##*/}
