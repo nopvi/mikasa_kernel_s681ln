@@ -36,9 +36,9 @@ struct cass_cpu_cand {
 };
 
 static __always_inline
-void cass_cpu_util(struct cass_cpu_cand *c, int this_cpu, bool sync)
+void cass_cpu_util(struct cass_cpu_cand *c, struct rq *rq, int this_cpu,
+		   bool sync)
 {
-	struct rq *rq = cpu_rq(c->cpu);
 	struct cfs_rq *cfs_rq = &rq->cfs;
 	unsigned long est;
 
@@ -80,26 +80,56 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 {
 #define cass_cmp(a, b) ({ res = (a) - (b); })
 #define cass_eq(a, b) ({ res = (a) == (b); })
+	u64 a_util, b_util;
 	long res;
 
-	/* Prefer the CPU that's not overloaded */
-	if (cass_cmp(b->eff_util / b->cap_max, a->eff_util / a->cap_max))
-		goto done;
-
-	/* Prefer the CPU that's less overloaded if they're both overloaded */
-	if (b->eff_util > b->cap_max && a->eff_util > a->cap_max &&
-	    cass_cmp(b->eff_util * SCHED_CAPACITY_SCALE / b->cap_max,
-		     a->eff_util * SCHED_CAPACITY_SCALE / a->cap_max))
-		goto done;
+	/*
+	 * Prefer the CPU that's not overloaded. Compare against the CPUs'
+	 * maximum possible capacities to disregard thermal pressure. Avoid
+	 * divisions in the common case where neither CPU is overloaded.
+	 */
+	if (a->eff_util < a->cap_max || b->eff_util < b->cap_max) {
+		if (a->eff_util < a->cap_max && b->eff_util >= b->cap_max)
+			return true;
+		if (b->eff_util < b->cap_max && a->eff_util >= a->cap_max)
+			return false;
+	} else if (a->eff_util > a->cap_max && b->eff_util > b->cap_max) {
+		/*
+		 * Prefer the CPU that's less overloaded if they're both
+		 * overloaded. Cross-multiply to avoid divisions.
+		 */
+		a_util = (u64)a->eff_util * b->cap_max;
+		b_util = (u64)b->eff_util * a->cap_max;
+		if (a_util != b_util)
+			return a_util < b_util;
+	} else {
+		/*
+		 * One CPU is exactly at capacity. Preserve the original
+		 * overload ordering: an at-capacity CPU only beats an
+		 * overloaded CPU once the latter reaches twice its capacity.
+		 */
+		if (a->eff_util > a->cap_max) {
+			if (a->eff_util >= 2 * a->cap_max)
+				return false;
+		} else if (b->eff_util > b->cap_max) {
+			if (b->eff_util >= 2 * b->cap_max)
+				return true;
+		}
+	}
 
 	/* Prefer the CPU that fits the task */
 	if (cass_cmp(fits_capacity(p_util, a->cap_max),
 		     fits_capacity(p_util, b->cap_max)))
 		goto done;
 
-	/* Prefer the CPU with lower relative utilization */
-	if (cass_cmp(b->util, a->util))
-		goto done;
+	/*
+	 * Prefer the CPU with lower relative utilization. Cross-multiply to
+	 * avoid division while still ignoring thermal pressure.
+	 */
+	a_util = (u64)a->util * b->cap;
+	b_util = (u64)b->util * a->cap;
+	if (a_util != b_util)
+		return a_util < b_util;
 
 	/* Prefer the CPU that is idle (only relevant for uclamped tasks) */
 	if (cass_cmp(!!a->exit_lat, !!b->exit_lat))
@@ -138,8 +168,8 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 	struct cass_cpu_cand cands[2], *best = cands;
 	int this_cpu = raw_smp_processor_id();
 	unsigned long p_util, uc_min;
-	bool has_idle = false;
-	int cidx = 0, cpu;
+	bool has_idle = false, has_cand = false;
+	int cidx = 0, cpu, fallback_cpu = -1;
 
 	/*
 	 * Get the utilization and uclamp minimum threshold for this task. Note
@@ -165,6 +195,16 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		struct cpuidle_state *idle_state;
 		struct rq *rq = cpu_rq(cpu);
 
+		/*
+		 * Skip isolated CPUs, but remember the first one in case no
+		 * other candidate is available.
+		 */
+		if (cpu_isolated(cpu)) {
+			if (fallback_cpu < 0)
+				fallback_cpu = cpu;
+			continue;
+		}
+
 		/* Get the original, maximum _possible_ capacity of this CPU */
 		curr->cap_max = arch_scale_cpu_capacity(cpu);
 
@@ -178,7 +218,10 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 		 * only running task.
 		 */
 		if ((sync && cpu == this_cpu && rq->nr_running == 1) ||
-		    available_idle_cpu(cpu) || sched_idle_cpu(cpu)) {
+		    (rq->curr == rq->idle && !rq->nr_running &&
+		     llist_empty(&rq->wake_list) &&
+		     !vcpu_is_preempted(cpu)) ||
+		    sched_idle_rq(rq)) {
 			/*
 			 * A non-idle candidate may be better when @p is uclamp
 			 * boosted. Otherwise, always prefer idle candidates.
@@ -208,7 +251,7 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 
 		/* Get this CPU's capacity and utilization */
 		curr->cpu = cpu;
-		cass_cpu_util(curr, this_cpu, sync);
+		cass_cpu_util(curr, rq, this_cpu, sync);
 
 		/*
 		 * Add @p's utilization to this CPU if it's not @p's CPU, to
@@ -232,22 +275,6 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 			curr->util = uc_min;
 
 		/*
-		 * Calculate the relative utilization for this CPU candidate
-		 * without thermal pressure included. Thermal pressure needs to
-		 * be disregarded in order to fairly distribute load such that
-		 * higher P-states aren't pushed on CPUs that are throttled to a
-		 * lesser degree. For example, if CPU A were throttled to 50% of
-		 * its maximum possible capacity, and CASS targeted 20% relative
-		 * load on all CPUs, CPU A would receive (20% * 50%) = 10% load
-		 * relative to its maximum possible P-state. This burden would
-		 * then be redistributed to other CPUs, causing a load imbalance
-		 * that would reduce CASS's energy efficiency due to
-		 * disproportionate P-states.
-		 */
-		curr->util =
-			curr->util * SCHED_CAPACITY_SCALE / curr->cap;
-
-		/*
 		 * Check if this CPU is better than the best CPU found so far.
 		 * If @best == @curr then there's no need to compare them, but
 		 * cidx still needs to be changed to the other candidate slot.
@@ -258,7 +285,12 @@ static int cass_best_cpu(struct task_struct *p, int prev_cpu, bool sync, bool rt
 			best = curr;
 			cidx ^= 1;
 		}
+
+		has_cand = true;
 	}
+
+	if (unlikely(!has_cand))
+		return fallback_cpu >= 0 ? fallback_cpu : prev_cpu;
 
 	return best->cpu;
 }
